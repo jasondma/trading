@@ -1,0 +1,189 @@
+#region Using declarations
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Xml.Serialization;
+using NinjaTrader.Cbi;
+using NinjaTrader.Gui;
+using NinjaTrader.Gui.Chart;
+using NinjaTrader.Gui.SuperDom;
+using NinjaTrader.Gui.Tools;
+using NinjaTrader.Data;
+using NinjaTrader.NinjaScript;
+using NinjaTrader.Core.FloatingPoint;
+using NinjaTrader.NinjaScript.Indicators;
+using NinjaTrader.NinjaScript.DrawingTools;
+#endregion
+
+namespace NinjaTrader.NinjaScript.Strategies
+{
+	public class ApexOpeningRange2Code : Strategy
+	{
+		private double OR_High;
+		private double OR_Low;
+		private bool IsRangeSet;
+		private bool HasTradedToday;
+
+		private MAX MAX1; // For Range Capture
+		private MIN MIN1; // For Range Capture
+		private MAX MAX2; // For Poke Detection
+		private MIN MIN2; // For Poke Detection
+		private ADX ADX1;
+		private RSI RSI2;
+
+		protected override void OnStateChange()
+		{
+			if (State == State.SetDefaults)
+			{
+				Description									= @"Configurable Opening Range Fade for Apex Evaluation.";
+				Name										= "ApexOpeningRange2_Modular";
+				Calculate									= Calculate.OnEachTick;
+				EntriesPerDirection							= 1;
+				EntryHandling								= EntryHandling.AllEntries;
+				IsExitOnSessionCloseStrategy				= true;
+				ExitOnSessionCloseSeconds					= 30;
+				BarsRequiredToTrade							= 20;
+				
+				// Default Risk Parameters
+				ProfitTarget			= 63;
+				StopLoss				= 50;
+				
+				// Default Entry Filters (Optimized for MNQ)
+				PokeShortTicks			= 4;
+				PokeLongTicks			= 10;
+				ADXThreshold			= 30;
+				RSIOverbought			= 60;
+				RSIOversold				= 40;
+				
+				// Directional Toggles
+				EnableShorts			= true;
+				EnableLongs				= false; // Set to true for MES/RTY/MTN
+				
+				// Timing Window
+				RangeStartTime			= new TimeSpan(9, 45, 0);
+				EntryEndTime			= new TimeSpan(11, 0, 0);
+
+				OR_High					= 0;
+				OR_Low					= 0;
+				IsRangeSet				= false;
+				HasTradedToday			= false;
+			}
+			else if (State == State.DataLoaded)
+			{				
+				MAX1				= MAX(High, 15);
+				MIN1				= MIN(Low, 15);
+				MAX2				= MAX(High, 2);
+				MIN2				= MIN(Low, 2);
+				ADX1				= ADX(Close, 14);
+				RSI2				= RSI(Close, 7, 1); // Raw RSI
+				
+				SetStopLoss("", CalculationMode.Ticks, StopLoss, false);
+				SetProfitTarget("", CalculationMode.Ticks, ProfitTarget);
+			}
+		}
+
+		protected override void OnBarUpdate()
+		{
+			if (BarsInProgress != 0 || CurrentBars[0] < 20) return;
+
+			 // Set 1: Capture Opening Range
+			if (Times[0][0].TimeOfDay >= RangeStartTime && !IsRangeSet)
+			{
+				OR_High = MAX1[0];
+				OR_Low = MIN1[0];
+				IsRangeSet = true;
+				HasTradedToday = false;
+			}
+			
+			 // Set 2: Short (The Sniper Ceiling)
+			if (EnableShorts && IsRangeSet && !HasTradedToday)
+			{
+				if (MAX2[0] > (OR_High + (PokeShortTicks * TickSize))	// Configurable Poke
+					 && Times[0][0].TimeOfDay < EntryEndTime			// Configurable Window
+					 && Close[0] < OR_High								// Return to Range
+					 && ADX1[0] < ADXThreshold							// Regime Filter
+					 && RSI2.Default[0] > RSIOverbought)				// Momentum Exhaustion
+				{
+					 EnterShort(Convert.ToInt32(DefaultQuantity), "Short Fade");
+					 HasTradedToday = true;
+				}
+			}
+
+			 // Set 3: Long (The Floor Washout)
+			if (EnableLongs && IsRangeSet && !HasTradedToday)
+			{
+				if (MIN2[0] < (OR_Low - (PokeLongTicks * TickSize))		// Configurable Poke
+					 && Times[0][0].TimeOfDay < EntryEndTime
+					 && Close[0] > OR_Low
+					 && ADX1[0] < ADXThreshold
+					 && RSI2.Default[0] < RSIOversold)
+				{
+					 EnterLong(Convert.ToInt32(DefaultQuantity), "Long Fade");
+					 HasTradedToday = true;
+				}
+			}
+			
+			 // Set 4: Daily Reset
+			if (Times[0][0].TimeOfDay >= new TimeSpan(16, 0, 0))
+			{
+				IsRangeSet = false;
+				HasTradedToday = false;
+			}
+		}
+
+		#region Properties
+		
+		[NinjaScriptProperty]
+		[Display(Name="Profit Target (Ticks)", Order=1, GroupName="1. Risk")]
+		public int ProfitTarget { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="Stop Loss (Ticks)", Order=2, GroupName="1. Risk")]
+		public int StopLoss { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="Enable Shorts", Order=1, GroupName="2. Direction")]
+		public bool EnableShorts { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="Enable Longs", Order=2, GroupName="2. Direction")]
+		public bool EnableLongs { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="Short Poke (Ticks)", Order=1, GroupName="3. Poke Logic")]
+		public int PokeShortTicks { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="Long Poke (Ticks)", Order=2, GroupName="3. Poke Logic")]
+		public int PokeLongTicks { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="ADX Max Threshold", Order=1, GroupName="4. Filters")]
+		public int ADXThreshold { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="RSI Overbought (Shorts)", Order=2, GroupName="4. Filters")]
+		public int RSIOverbought { get; set; }
+
+		[NinjaScriptProperty]
+		[Display(Name="RSI Oversold (Longs)", Order=3, GroupName="4. Filters")]
+		public int RSIOversold { get; set; }
+
+		[XmlIgnore]
+		[Display(Name="Range Start Time", Order=1, GroupName="5. Timing")]
+		public TimeSpan RangeStartTime { get; set; }
+
+		[XmlIgnore]
+		[Display(Name="Entry End Time", Order=2, GroupName="5. Timing")]
+		public TimeSpan EntryEndTime { get; set; }
+		
+		#endregion
+	}
+}
